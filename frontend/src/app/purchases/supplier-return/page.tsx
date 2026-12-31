@@ -42,7 +42,7 @@ function getErrorMessage(
       error as {
         response?: {
           data?: {
-            detail?: string;
+            detail?: string | Array<{ loc?: Array<string | number>; msg?: string }>;
           };
         };
       }
@@ -53,6 +53,11 @@ function getErrorMessage(
       === "string"
     ) {
       return response.data.detail;
+    }
+    if (Array.isArray(response?.data?.detail)) {
+      return response.data.detail.map((issue) =>
+        `${issue.loc?.slice(1).join(".") || "Request"}: ${issue.msg || "Invalid value"}`
+      ).join("; ");
     }
   }
 
@@ -172,6 +177,10 @@ export default function SupplierReturnPage() {
   ] = useState("");
 
 
+  const [serialLoading, setSerialLoading] = useState(false);
+  const [serialError, setSerialError] = useState("");
+  const [baseReady, setBaseReady] = useState(false);
+
   const selectedBalance =
     useMemo(
       () =>
@@ -214,11 +223,15 @@ export default function SupplierReturnPage() {
             warehouseResponse,
             stockResponse,
           ] = await Promise.all([
-            getSuppliers({
-              page: 1,
-              pageSize: 500,
-              isActive: true,
-            }),
+            (async () => {
+              const first = await getSuppliers({ page: 1, pageSize: 100, isActive: true });
+              const all = [...first.items];
+              for (let page = 2; page <= first.total_pages; page++) {
+                const next = await getSuppliers({ page, pageSize: 100, isActive: true });
+                all.push(...next.items);
+              }
+              return all;
+            })(),
             getWarehouses(true),
             getStockBalances(),
           ]);
@@ -228,7 +241,7 @@ export default function SupplierReturnPage() {
           }
 
           setSuppliers(
-            supplierResponse.items,
+            supplierResponse,
           );
 
           setWarehouses(
@@ -238,11 +251,10 @@ export default function SupplierReturnPage() {
           setBalances(
             stockResponse.filter(
               (item: StockBalance) =>
-                Number(
-                  item.quantity_available,
-                ) > 0,
+                Number(item.quantity_available) > 0,
             ),
           );
+          setBaseReady(true);
         } catch (loadError) {
           if (active) {
             setError(
@@ -267,40 +279,28 @@ export default function SupplierReturnPage() {
 
 
   useEffect(() => {
-    const loadSerials =
-      async () => {
-        setSerialNumberId("");
-        setSerials([]);
-
-        if (
-          !productId
-          || !warehouseId
-        ) {
-          return;
-        }
-
-        try {
-          const result =
-            await getSerialNumbers({
-              productId:
-                Number(productId),
-              warehouseId:
-                Number(warehouseId),
-              serialStatus:
-                "available",
-            });
-
-          setSerials(result);
-        } catch {
-          setSerials([]);
-        }
-      };
-
-    void loadSerials();
-  }, [
-    productId,
-    warehouseId,
-  ]);
+    let active = true;
+    setSerialNumberId("");
+    setSerials([]);
+    setSerialError("");
+    if (!productId || !warehouseId || !selectedBalance?.track_serial_numbers) {
+      setSerialLoading(false);
+      return;
+    }
+    setSerialLoading(true);
+    void getSerialNumbers({
+      productId: Number(productId),
+      warehouseId: Number(warehouseId),
+      serialStatus: "available",
+    }).then((result) => {
+      if (active) setSerials(result);
+    }).catch((error) => {
+      if (active) setSerialError(getErrorMessage(error));
+    }).finally(() => {
+      if (active) setSerialLoading(false);
+    });
+    return () => { active = false; };
+  }, [productId, warehouseId, selectedBalance?.track_serial_numbers]);
 
 
   const submit =
@@ -308,6 +308,7 @@ export default function SupplierReturnPage() {
       event: FormEvent,
     ) => {
       event.preventDefault();
+      if (submitting || !baseReady) return;
 
       setError("");
       setMessage("");
@@ -338,31 +339,30 @@ export default function SupplierReturnPage() {
         return;
       }
 
-      if (
-        selectedBalance
-        && parsedQuantity
-          > Number(
-            selectedBalance
-              .quantity_available,
-          )
-      ) {
+      if (!selectedBalance || parsedQuantity > Number(selectedBalance.quantity_available)) {
         setError(
           "Return quantity exceeds available stock.",
         );
         return;
       }
 
-      if (
-        serials.length > 0
-        && !serialNumberId
-      ) {
+      if (selectedBalance.track_serial_numbers && (
+        serialLoading || serialError || !serials.some((serial) => serial.id === Number(serialNumberId) && serial.product_id === Number(productId) && serial.warehouse_id === Number(warehouseId) && serial.status === "available")
+      )) {
         setError(
           "Select the serial number being returned.",
         );
         return;
       }
 
+      if (!selectedBalance.track_serial_numbers && !/^\d+(\.\d{1,3})?$/.test(quantity.trim())) {
+        setError("Return quantity must have at most 3 decimal places.");
+        return;
+      }
+      if (!window.confirm("Confirm this supplier return? The selected stock will be removed from inventory.")) return;
+
       setSubmitting(true);
+      let returnRecorded = false;
 
       try {
         const result =
@@ -377,15 +377,13 @@ export default function SupplierReturnPage() {
               Number(productId),
 
             quantity:
-              serialNumberId
+              selectedBalance.track_serial_numbers
                 ? "1"
                 : quantity,
 
             serial_number_id:
-              serialNumberId
-                ? Number(
-                    serialNumberId,
-                  )
+              selectedBalance.track_serial_numbers
+                ? Number(serialNumberId)
                 : null,
 
             reference_id:
@@ -397,6 +395,7 @@ export default function SupplierReturnPage() {
                 || null,
           });
 
+        returnRecorded = true;
         setMessage(
           `${result.message}. `
           + `Remaining stock: `
@@ -408,6 +407,10 @@ export default function SupplierReturnPage() {
         setReferenceId("");
         setNotes("");
 
+        // A successful return is never retried automatically if refreshing stock fails.
+        setBaseReady(false);
+        setProductId("");
+        setSerials([]);
         const stockResponse =
           await getStockBalances();
 
@@ -420,29 +423,10 @@ export default function SupplierReturnPage() {
           ),
         );
 
-        if (
-          productId
-          && warehouseId
-        ) {
-          const serialResponse =
-            await getSerialNumbers({
-              productId:
-                Number(productId),
-              warehouseId:
-                Number(warehouseId),
-              serialStatus:
-                "available",
-            });
-
-          setSerials(
-            serialResponse,
-          );
-        }
+        setBaseReady(true);
       } catch (submitError) {
         setError(
-          getErrorMessage(
-            submitError,
-          ),
+          returnRecorded ? "The return was recorded, but stock refresh failed. Reload this page before another return." : getErrorMessage(submitError),
         );
       } finally {
         setSubmitting(false);
@@ -744,7 +728,7 @@ export default function SupplierReturnPage() {
                           item.product_id
                         }
                       >
-                        Product #{item.product_id}
+                        {item.product_code} — {item.product_name}
                         {" | Available: "}
                         {item.quantity_available}
                       </option>
@@ -782,7 +766,7 @@ export default function SupplierReturnPage() {
                     </div>
 
                     <strong>
-                      Product #{selectedBalance.product_id}
+                      {selectedBalance.product_code} — {selectedBalance.product_name}
                     </strong>
                   </div>
 
@@ -844,7 +828,7 @@ export default function SupplierReturnPage() {
                 </div>
               ) : null}
 
-              {serials.length > 0 ? (
+              {selectedBalance?.track_serial_numbers ? (
                 <label
                   style={labelStyle}
                 >
@@ -865,7 +849,7 @@ export default function SupplierReturnPage() {
                     required
                   >
                     <option value="">
-                      Select serial
+                      {serialLoading ? "Loading serials..." : serialError ? "Could not load serials" : serials.length ? "Select serial" : "No available serial numbers"}
                     </option>
 
                     {serials.map(
@@ -894,8 +878,9 @@ export default function SupplierReturnPage() {
                       fontWeight: 500,
                     }}
                   >
-                    Serialized returns
-                    are always quantity 1.
+                    {serialError || (serials.length === 0 && !serialLoading
+                      ? "No available serial record. Reconcile stock before returning."
+                      : "Serialized returns are always quantity 1.")}
                   </span>
                 </label>
               ) : (
@@ -1003,9 +988,11 @@ export default function SupplierReturnPage() {
                   type="submit"
                   disabled={
                     submitting
+                    || !baseReady
                     || !supplierId
                     || !warehouseId
-                    || !productId
+                    || !selectedBalance
+                    || (selectedBalance.track_serial_numbers && (serialLoading || !!serialError || !serialNumberId))
                   }
                   style={{
                     border: 0,
