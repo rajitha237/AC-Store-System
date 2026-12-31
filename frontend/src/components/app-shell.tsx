@@ -100,6 +100,12 @@ const navigation = [
     icon: ReceiptText,
     available: true,
   },
+  {
+    label: "Quotations",
+    href: "/quotations",
+    icon: FileText,
+    available: true,
+  },
 
   {
     label: "Quick Sale",

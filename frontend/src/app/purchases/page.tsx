@@ -22,6 +22,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -257,6 +258,9 @@ export default function PurchasesPage() {
     useState<PurchaseOrder | null>(
       null,
     );
+
+  const [openingOrderId, setOpeningOrderId] = useState<number | null>(null);
+  const selectionRequest = useRef(0);
 
   const [
     receipts,
@@ -567,80 +571,42 @@ export default function PurchasesPage() {
   }, [loadBaseData]);
 
 
-  const refreshSelected =
-    useCallback(
-      async (
-        purchaseOrderId:
-          number,
-      ) => {
-        const detail =
-          await getPurchaseOrder(
-            purchaseOrderId,
-          );
+  const refreshSelected = useCallback(async (purchaseOrderId: number) => {
+    const request = ++selectionRequest.current;
+    const detail = await getPurchaseOrder(purchaseOrderId);
+    const [grnResponse, invoiceResponse] = await Promise.all([
+      listGoodsReceipts({ purchaseOrderId, pageSize: 100 }),
+      listSupplierInvoices({ supplierId: detail.supplier_id, pageSize: 100 }),
+    ]);
+    if (request !== selectionRequest.current) return;
+    setSelected(detail);
+    setReceipts(grnResponse.items);
+    setInvoices(invoiceResponse.items.filter(
+      (invoice) => invoice.purchase_order_id === purchaseOrderId,
+    ));
+  }, []);
 
-        setSelected(detail);
+  const selectOrder = async (purchaseOrderId: number) => {
+    if (saving || openingOrderId !== null) return;
+    setOpeningOrderId(purchaseOrderId);
+    setError("");
+    try {
+      await refreshSelected(purchaseOrderId);
+    } catch (requestError) {
+      setError(apiError(requestError));
+    } finally {
+      setOpeningOrderId(null);
+    }
+  };
 
-        const [
-          grnResponse,
-          invoiceResponse,
-        ] =
-          await Promise.all([
-            listGoodsReceipts({
-              purchaseOrderId,
-              pageSize: 100,
-            }),
-
-            listSupplierInvoices({
-              supplierId:
-                detail.supplier_id,
-              pageSize: 100,
-            }),
-          ]);
-
-        setReceipts(
-          grnResponse.items,
-        );
-
-        setInvoices(
-          invoiceResponse
-            .items
-            .filter(
-              (invoice) =>
-                invoice
-                  .purchase_order_id
-                === purchaseOrderId,
-            ),
-        );
-      },
-      [],
-    );
-
-
-  const selectOrder =
-    async (
-      purchaseOrderId:
-        number,
-    ) => {
-      setLoading(true);
-      setError("");
-
-      try {
-        await refreshSelected(
-          purchaseOrderId,
-        );
-      } catch (
-        requestError
-      ) {
-        setError(
-          apiError(
-            requestError,
-          ),
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
+  const closeOrder = () => {
+    ++selectionRequest.current;
+    setSelected(null);
+    setReceipts([]);
+    setInvoices([]);
+    setOpeningOrderId(null);
+    setReceiveDraft({});
+  };
 
   const createPo =
     async (
@@ -869,6 +835,15 @@ export default function PurchasesPage() {
 
   useEffect(() => {
     setReceiveDraft({});
+    setDeliveryNote("");
+    setReceiveNotes("");
+    setInvoiceReference("");
+    setInvoiceDueDate("");
+    setInvoiceDiscount("0.00");
+    setInvoiceTax("0.00");
+    setPaymentAmount("");
+    setPaymentReference("");
+    setPaymentInvoiceId("");
   }, [selected?.id]);
 
   const receivePo = async () => {
@@ -1203,6 +1178,573 @@ export default function PurchasesPage() {
     );
   }
 
+
+  const orderDetails = selected ? (
+          <section id="purchase-order-workflow" style={{ ...cardStyle, margin: "8px 0 14px", borderColor: "#bfdbfe" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" disabled={saving || openingOrderId !== null} onClick={closeOrder} style={{ ...buttonStyle, background: "#f1f5f9" }}>Close workflow</button>
+            </div>
+            {error ? <p role="alert" style={{ color: "#991b1b" }}>{error}</p> : null}
+            <h2>
+              {
+                selected
+                  .purchase_order_number
+              }
+            </h2>
+
+            <div style={gridStyle}>
+              <div>
+                <small>
+                  Supplier
+                </small>
+                <div>
+                  {
+                    selected
+                      .supplier_name
+                    || selected
+                      .supplier_id
+                  }
+                </div>
+              </div>
+
+              <div>
+                <small>
+                  Status
+                </small>
+                <div>
+                  {
+                    selected.status
+                  }
+                </div>
+              </div>
+
+              <div>
+                <small>
+                  Total
+                </small>
+                <div>
+                  {money(
+                    selected
+                      .grand_total,
+                  )}
+                </div>
+              </div>
+            </div>
+
+
+              <button
+                type="button"
+                disabled={saving}
+                style={{
+                  ...buttonStyle,
+                  marginTop: 16,
+                  marginRight: 10,
+                  background:
+                    "#e0f2fe",
+                }}
+                onClick={() =>
+                  void printPurchaseOrderPdf(
+                    selected,
+                  )
+                }
+              >
+                <FileText
+                  size={16}
+                />{" "}
+                Print / Download PO
+              </button>
+
+            {selected.status
+              === "draft" ? (
+              <button
+                type="button"
+                disabled={saving}
+                style={{
+                  ...buttonStyle,
+                  marginTop: 16,
+                  background:
+                    "#dcfce7",
+                }}
+                onClick={() =>
+                  void approvePo()
+                }
+              >
+                <CheckCircle2
+                  size={16}
+                />{" "}
+                Approve PO
+              </button>
+            ) : null}
+
+
+            {(
+              selected.status
+              === "approved"
+              || selected.status
+              === "partially_received"
+            ) ? (
+              <div
+                style={{
+                  marginTop: 22,
+                  paddingTop: 18,
+                  borderTop:
+                    "1px solid #e5e7eb",
+                }}
+              >
+                <h3>
+                  <PackageCheck
+                    size={17}
+                  />{" "}
+                  Receive / GRN
+                </h3>
+
+                <div style={gridStyle}>
+                  <label>
+                    Delivery note
+                    <input
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        deliveryNote
+                      }
+                      onChange={
+                        (event) =>
+                          setDeliveryNote(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Notes
+                    <input
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        receiveNotes
+                      }
+                      onChange={
+                        (event) =>
+                          setReceiveNotes(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div style={{ marginTop: 18, overflowX: "auto" }}>
+                  <h4 style={{ marginBottom: 10 }}>Receive quantity / serials</h4>
+                  <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", borderBottom: "1px solid #d1d5db" }}>
+                        <th style={{ padding: 8 }}>Product</th>
+                        <th style={{ padding: 8 }}>Ordered</th>
+                        <th style={{ padding: 8 }}>Received</th>
+                        <th style={{ padding: 8 }}>Remaining</th>
+                        <th style={{ padding: 8 }}>Receive now</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selected.items?.map((item) => {
+                        const ordered = Number(item.quantity_ordered ?? item.quantity ?? 0);
+                        const received = Number(item.quantity_received ?? 0);
+                        const remaining = Math.max(0, ordered - received);
+                        const tracked = item.track_serial_numbers
+                          ?? products.find((product) => product.id === item.product_id)?.track_serial_numbers;
+                        const draft = receiveDraft[item.id];
+                        const quantity = draft?.quantity ?? String(remaining);
+                        const serials = draft?.serials ?? "";
+                        return (
+                          <tr key={item.id} style={{ borderBottom: "1px solid #e5e7eb" }}>
+                            <td style={{ padding: 8 }}>
+                              <strong>{item.product_name || item.product_code || `Product ${item.product_id}`}</strong>
+                              {tracked === true && remaining > 0 ? (
+                                <label style={{ display: "block", marginTop: 8, fontSize: 12 }}>
+                                  Serial numbers (one per line)
+                                  <textarea
+                                    aria-label={`Serial numbers for ${item.product_name || item.product_id}`}
+                                    style={{ ...inputStyle, minHeight: 76, marginTop: 4 }}
+                                    rows={Math.max(2, Math.min(5, Number(quantity) || 2))}
+                                    value={serials}
+                                    disabled={saving}
+                                    placeholder="Enter one serial number per unit"
+                                    onChange={(event) => setReceiveDraft((previous) => ({
+                                      ...previous,
+                                      [item.id]: { quantity, serials: event.target.value },
+                                    }))}
+                                  />
+                                  <span style={{ display: "block", color: "#64748b" }}>
+                                    {serials.split(/\r?\n/).filter((value) => value.trim()).length} entered
+                                  </span>
+                                </label>
+                              ) : tracked === false ? (
+                                <small style={{ display: "block", color: "#64748b" }}>No serial required</small>
+                              ) : tracked === undefined ? (
+                                <small style={{ display: "block", color: "#b45309" }}>Serial tracking unknown</small>
+                              ) : null}
+                            </td>
+                            <td style={{ padding: 8 }}>{ordered}</td>
+                            <td style={{ padding: 8 }}>{received}</td>
+                            <td style={{ padding: 8 }}>{remaining}</td>
+                            <td style={{ padding: 8 }}>
+                              <input
+                                aria-label={`Receive quantity for ${item.product_name || item.product_id}`}
+                                type="number"
+                                min={0}
+                                max={remaining}
+                                step={tracked ? 1 : "any"}
+                                style={{ ...inputStyle, width: 110 }}
+                                disabled={saving || remaining <= 0}
+                                value={quantity}
+                                onChange={(event) => setReceiveDraft((previous) => ({
+                                  ...previous,
+                                  [item.id]: { quantity: event.target.value, serials },
+                                }))}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p style={{ fontSize: 12, color: "#64748b", marginTop: 8 }}>
+                    Set quantity to 0 to skip a product. Confirming creates a GRN and updates inventory.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  style={{
+                    ...buttonStyle,
+                    marginTop: 12,
+                    background:
+                      "#dbeafe",
+                  }}
+                  onClick={() =>
+                    void receivePo()
+                  }
+                >
+                  Confirm & Add to Inventory
+                </button>
+              </div>
+            ) : null}
+
+
+            {receipts.length
+              > 0 ? (
+              <div
+                style={{
+                  marginTop: 22,
+                  paddingTop: 18,
+                  borderTop:
+                    "1px solid #e5e7eb",
+                }}
+              >
+                <h3>
+                  <FileText
+                    size={17}
+                  />{" "}
+                  Supplier Invoice
+                </h3>
+
+                <div style={gridStyle}>
+                  <label>
+                    Supplier invoice no. *
+                    <input
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        invoiceReference
+                      }
+                      onChange={
+                        (event) =>
+                          setInvoiceReference(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Due date
+                    <input
+                      type="date"
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        invoiceDueDate
+                      }
+                      onChange={
+                        (event) =>
+                          setInvoiceDueDate(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  style={{
+                    ...buttonStyle,
+                    marginTop: 12,
+                    background:
+                      "#fef3c7",
+                  }}
+                  onClick={() =>
+                    void createInvoice()
+                  }
+                >
+                  Create supplier invoice
+                </button>
+              </div>
+            ) : null}
+
+
+            {invoices.length
+              > 0 ? (
+              <div
+                style={{
+                  marginTop: 22,
+                  paddingTop: 18,
+                  borderTop:
+                    "1px solid #e5e7eb",
+                }}
+              >
+                <h3>
+                  <CreditCard
+                    size={17}
+                  />{" "}
+                  Supplier Payment
+                </h3>
+
+                <div style={gridStyle}>
+                  <label>
+                    Invoice *
+                    <select
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        paymentInvoiceId
+                      }
+                      onChange={
+                        (event) => {
+                          const value =
+                            event
+                              .target
+                              .value;
+
+                          setPaymentInvoiceId(
+                            value,
+                          );
+
+                          const invoice =
+                            invoices
+                              .find(
+                                (item) =>
+                                  String(
+                                    item.id,
+                                  )
+                                  === value,
+                              );
+
+                          if (invoice) {
+                            setPaymentAmount(
+                              String(
+                                invoice
+                                  .balance_amount,
+                              ),
+                            );
+                          }
+                        }
+                      }
+                    >
+                      <option value="">
+                        Select invoice
+                      </option>
+
+                      {invoices.map(
+                        (invoice) => (
+                          <option
+                            key={
+                              invoice.id
+                            }
+                            value={
+                              invoice.id
+                            }
+                          >
+                            {
+                              invoice
+                                .invoice_number
+                            }
+                            {" — Balance "}
+                            {money(
+                              invoice
+                                .balance_amount,
+                            )}
+                          </option>
+                        ),
+                      )}
+                    </select>
+                  </label>
+
+                  <label>
+                    Amount *
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        paymentAmount
+                      }
+                      onChange={
+                        (event) =>
+                          setPaymentAmount(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Method
+                    <select
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        paymentMethod
+                      }
+                      onChange={
+                        (event) =>
+                          setPaymentMethod(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    >
+                      <option value="cash">
+                        Cash
+                      </option>
+                      <option value="bank_transfer">
+                        Bank transfer
+                      </option>
+                      <option value="cheque">
+                        Cheque
+                      </option>
+                    </select>
+                  </label>
+
+                  <label>
+                    Reference
+                    <input
+                      style={
+                        inputStyle
+                      }
+                      value={
+                        paymentReference
+                      }
+                      onChange={
+                        (event) =>
+                          setPaymentReference(
+                            event
+                              .target
+                              .value,
+                          )
+                      }
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  style={{
+                    ...buttonStyle,
+                    marginTop: 12,
+                    background:
+                      "#dcfce7",
+                  }}
+                  onClick={() =>
+                    void createPayment()
+                  }
+                >
+                  Record payment
+                </button>
+
+
+                <div
+                  style={{
+                    marginTop: 16,
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  {invoices.map(
+                    (invoice) => (
+                      <div
+                        key={
+                          invoice.id
+                        }
+                        style={{
+                          padding:
+                            "10px",
+                          border:
+                            "1px solid #e5e7eb",
+                          borderRadius:
+                            "10px",
+                        }}
+                      >
+                        <strong>
+                          {
+                            invoice
+                              .invoice_number
+                          }
+                        </strong>
+                        {" · "}
+                        Paid{" "}
+                        {money(
+                          invoice
+                            .paid_amount,
+                        )}
+                        {" · "}
+                        Balance{" "}
+                        {money(
+                          invoice
+                            .balance_amount,
+                        )}
+                      </div>
+                    ),
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </section>
+  ) : null;
 
   return (
     <AppShell user={user}>
@@ -1916,14 +2458,7 @@ export default function PurchasesPage() {
           </div>
 
 
-          {loading ? (
-            <p>
-              <Loader2
-                size={16}
-              />{" "}
-              Loading...
-            </p>
-          ) : (
+          {loading ? <p role="status"><Loader2 size={16} /> Loading orders...</p> : null}
             <div
               style={{
                 display: "grid",
@@ -1933,17 +2468,19 @@ export default function PurchasesPage() {
               {filteredOrders
                 .map(
                   (order) => (
+                    <div key={order.id}>
                     <button
-                      key={
-                        order.id
-                      }
                       type="button"
+                      aria-expanded={selected?.id === order.id}
+                      aria-controls={selected?.id === order.id ? "purchase-order-workflow" : undefined}
+                      disabled={saving || openingOrderId !== null}
                       onClick={() =>
                         void selectOrder(
                           order.id,
                         )
                       }
                       style={{
+                        width: "100%",
                         textAlign:
                           "left",
                         padding:
@@ -1992,575 +2529,17 @@ export default function PurchasesPage() {
                         )}
                       </div>
                     </button>
+                    {openingOrderId === order.id ? <p role="status">Loading workflow...</p> : null}
+                    {selected?.id === order.id ? orderDetails : null}
+                    </div>
                   ),
                 )}
+              {selected && !filteredOrders.some((order) => order.id === selected.id) ? orderDetails : null}
             </div>
-          )}
         </section>
 
 
-        {selected ? (
-          <section style={cardStyle}>
-            <h2>
-              {
-                selected
-                  .purchase_order_number
-              }
-            </h2>
 
-            <div style={gridStyle}>
-              <div>
-                <small>
-                  Supplier
-                </small>
-                <div>
-                  {
-                    selected
-                      .supplier_name
-                    || selected
-                      .supplier_id
-                  }
-                </div>
-              </div>
-
-              <div>
-                <small>
-                  Status
-                </small>
-                <div>
-                  {
-                    selected.status
-                  }
-                </div>
-              </div>
-
-              <div>
-                <small>
-                  Total
-                </small>
-                <div>
-                  {money(
-                    selected
-                      .grand_total,
-                  )}
-                </div>
-              </div>
-            </div>
-
-
-              <button
-                type="button"
-                disabled={saving}
-                style={{
-                  ...buttonStyle,
-                  marginTop: 16,
-                  marginRight: 10,
-                  background:
-                    "#e0f2fe",
-                }}
-                onClick={() =>
-                  void printPurchaseOrderPdf(
-                    selected,
-                  )
-                }
-              >
-                <FileText
-                  size={16}
-                />{" "}
-                Print / Download PO
-              </button>
-
-            {selected.status
-              === "draft" ? (
-              <button
-                type="button"
-                disabled={saving}
-                style={{
-                  ...buttonStyle,
-                  marginTop: 16,
-                  background:
-                    "#dcfce7",
-                }}
-                onClick={() =>
-                  void approvePo()
-                }
-              >
-                <CheckCircle2
-                  size={16}
-                />{" "}
-                Approve PO
-              </button>
-            ) : null}
-
-
-            {(
-              selected.status
-              === "approved"
-              || selected.status
-              === "partially_received"
-            ) ? (
-              <div
-                style={{
-                  marginTop: 22,
-                  paddingTop: 18,
-                  borderTop:
-                    "1px solid #e5e7eb",
-                }}
-              >
-                <h3>
-                  <PackageCheck
-                    size={17}
-                  />{" "}
-                  Receive / GRN
-                </h3>
-
-                <div style={gridStyle}>
-                  <label>
-                    Delivery note
-                    <input
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        deliveryNote
-                      }
-                      onChange={
-                        (event) =>
-                          setDeliveryNote(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-
-                  <label>
-                    Notes
-                    <input
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        receiveNotes
-                      }
-                      onChange={
-                        (event) =>
-                          setReceiveNotes(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-                </div>
-
-                <div style={{ marginTop: 18, overflowX: "auto" }}>
-                  <h4 style={{ marginBottom: 10 }}>Receive quantity / serials</h4>
-                  <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
-                    <thead>
-                      <tr style={{ textAlign: "left", borderBottom: "1px solid #d1d5db" }}>
-                        <th style={{ padding: 8 }}>Product</th>
-                        <th style={{ padding: 8 }}>Ordered</th>
-                        <th style={{ padding: 8 }}>Received</th>
-                        <th style={{ padding: 8 }}>Remaining</th>
-                        <th style={{ padding: 8 }}>Receive now</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selected.items?.map((item) => {
-                        const ordered = Number(item.quantity_ordered ?? item.quantity ?? 0);
-                        const received = Number(item.quantity_received ?? 0);
-                        const remaining = Math.max(0, ordered - received);
-                        const tracked = item.track_serial_numbers
-                          ?? products.find((product) => product.id === item.product_id)?.track_serial_numbers;
-                        const draft = receiveDraft[item.id];
-                        const quantity = draft?.quantity ?? String(remaining);
-                        const serials = draft?.serials ?? "";
-                        return (
-                          <tr key={item.id} style={{ borderBottom: "1px solid #e5e7eb" }}>
-                            <td style={{ padding: 8 }}>
-                              <strong>{item.product_name || item.product_code || `Product ${item.product_id}`}</strong>
-                              {tracked === true && remaining > 0 ? (
-                                <label style={{ display: "block", marginTop: 8, fontSize: 12 }}>
-                                  Serial numbers (one per line)
-                                  <textarea
-                                    aria-label={`Serial numbers for ${item.product_name || item.product_id}`}
-                                    style={{ ...inputStyle, minHeight: 76, marginTop: 4 }}
-                                    rows={Math.max(2, Math.min(5, Number(quantity) || 2))}
-                                    value={serials}
-                                    disabled={saving}
-                                    placeholder="Enter one serial number per unit"
-                                    onChange={(event) => setReceiveDraft((previous) => ({
-                                      ...previous,
-                                      [item.id]: { quantity, serials: event.target.value },
-                                    }))}
-                                  />
-                                  <span style={{ display: "block", color: "#64748b" }}>
-                                    {serials.split(/\r?\n/).filter((value) => value.trim()).length} entered
-                                  </span>
-                                </label>
-                              ) : tracked === false ? (
-                                <small style={{ display: "block", color: "#64748b" }}>No serial required</small>
-                              ) : tracked === undefined ? (
-                                <small style={{ display: "block", color: "#b45309" }}>Serial tracking unknown</small>
-                              ) : null}
-                            </td>
-                            <td style={{ padding: 8 }}>{ordered}</td>
-                            <td style={{ padding: 8 }}>{received}</td>
-                            <td style={{ padding: 8 }}>{remaining}</td>
-                            <td style={{ padding: 8 }}>
-                              <input
-                                aria-label={`Receive quantity for ${item.product_name || item.product_id}`}
-                                type="number"
-                                min={0}
-                                max={remaining}
-                                step={tracked ? 1 : "any"}
-                                style={{ ...inputStyle, width: 110 }}
-                                disabled={saving || remaining <= 0}
-                                value={quantity}
-                                onChange={(event) => setReceiveDraft((previous) => ({
-                                  ...previous,
-                                  [item.id]: { quantity: event.target.value, serials },
-                                }))}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                  <p style={{ fontSize: 12, color: "#64748b", marginTop: 8 }}>
-                    Set quantity to 0 to skip a product. Confirming creates a GRN and updates inventory.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  style={{
-                    ...buttonStyle,
-                    marginTop: 12,
-                    background:
-                      "#dbeafe",
-                  }}
-                  onClick={() =>
-                    void receivePo()
-                  }
-                >
-                  Confirm & Add to Inventory
-                </button>
-              </div>
-            ) : null}
-
-
-            {receipts.length
-              > 0 ? (
-              <div
-                style={{
-                  marginTop: 22,
-                  paddingTop: 18,
-                  borderTop:
-                    "1px solid #e5e7eb",
-                }}
-              >
-                <h3>
-                  <FileText
-                    size={17}
-                  />{" "}
-                  Supplier Invoice
-                </h3>
-
-                <div style={gridStyle}>
-                  <label>
-                    Supplier invoice no. *
-                    <input
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        invoiceReference
-                      }
-                      onChange={
-                        (event) =>
-                          setInvoiceReference(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-
-                  <label>
-                    Due date
-                    <input
-                      type="date"
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        invoiceDueDate
-                      }
-                      onChange={
-                        (event) =>
-                          setInvoiceDueDate(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  style={{
-                    ...buttonStyle,
-                    marginTop: 12,
-                    background:
-                      "#fef3c7",
-                  }}
-                  onClick={() =>
-                    void createInvoice()
-                  }
-                >
-                  Create supplier invoice
-                </button>
-              </div>
-            ) : null}
-
-
-            {invoices.length
-              > 0 ? (
-              <div
-                style={{
-                  marginTop: 22,
-                  paddingTop: 18,
-                  borderTop:
-                    "1px solid #e5e7eb",
-                }}
-              >
-                <h3>
-                  <CreditCard
-                    size={17}
-                  />{" "}
-                  Supplier Payment
-                </h3>
-
-                <div style={gridStyle}>
-                  <label>
-                    Invoice *
-                    <select
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        paymentInvoiceId
-                      }
-                      onChange={
-                        (event) => {
-                          const value =
-                            event
-                              .target
-                              .value;
-
-                          setPaymentInvoiceId(
-                            value,
-                          );
-
-                          const invoice =
-                            invoices
-                              .find(
-                                (item) =>
-                                  String(
-                                    item.id,
-                                  )
-                                  === value,
-                              );
-
-                          if (invoice) {
-                            setPaymentAmount(
-                              String(
-                                invoice
-                                  .balance_amount,
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    >
-                      <option value="">
-                        Select invoice
-                      </option>
-
-                      {invoices.map(
-                        (invoice) => (
-                          <option
-                            key={
-                              invoice.id
-                            }
-                            value={
-                              invoice.id
-                            }
-                          >
-                            {
-                              invoice
-                                .invoice_number
-                            }
-                            {" — Balance "}
-                            {money(
-                              invoice
-                                .balance_amount,
-                            )}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-
-                  <label>
-                    Amount *
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        paymentAmount
-                      }
-                      onChange={
-                        (event) =>
-                          setPaymentAmount(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-
-                  <label>
-                    Method
-                    <select
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        paymentMethod
-                      }
-                      onChange={
-                        (event) =>
-                          setPaymentMethod(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    >
-                      <option value="cash">
-                        Cash
-                      </option>
-                      <option value="bank_transfer">
-                        Bank transfer
-                      </option>
-                      <option value="cheque">
-                        Cheque
-                      </option>
-                    </select>
-                  </label>
-
-                  <label>
-                    Reference
-                    <input
-                      style={
-                        inputStyle
-                      }
-                      value={
-                        paymentReference
-                      }
-                      onChange={
-                        (event) =>
-                          setPaymentReference(
-                            event
-                              .target
-                              .value,
-                          )
-                      }
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  style={{
-                    ...buttonStyle,
-                    marginTop: 12,
-                    background:
-                      "#dcfce7",
-                  }}
-                  onClick={() =>
-                    void createPayment()
-                  }
-                >
-                  Record payment
-                </button>
-
-
-                <div
-                  style={{
-                    marginTop: 16,
-                    display: "grid",
-                    gap: 8,
-                  }}
-                >
-                  {invoices.map(
-                    (invoice) => (
-                      <div
-                        key={
-                          invoice.id
-                        }
-                        style={{
-                          padding:
-                            "10px",
-                          border:
-                            "1px solid #e5e7eb",
-                          borderRadius:
-                            "10px",
-                        }}
-                      >
-                        <strong>
-                          {
-                            invoice
-                              .invoice_number
-                          }
-                        </strong>
-                        {" · "}
-                        Paid{" "}
-                        {money(
-                          invoice
-                            .paid_amount,
-                        )}
-                        {" · "}
-                        Balance{" "}
-                        {money(
-                          invoice
-                            .balance_amount,
-                        )}
-                      </div>
-                    ),
-                  )}
-                </div>
-              </div>
-            ) : null}
-          </section>
-        ) : null}
       </main>
     </AppShell>
   );
